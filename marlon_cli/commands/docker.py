@@ -7,6 +7,7 @@ from rich.table import Table
 from marlon_cli.help import command_parser
 from marlon_cli.utils import command_exists, run_command
 
+
 console = Console()
 
 
@@ -14,17 +15,37 @@ def register(subparsers) -> None:
     parser = command_parser(
         subparsers,
         "docker",
-        help_text="Exibe informações e executa limpeza do Docker.",
-        description="Lista containers e oferece comandos de limpeza segura ou remoção total.",
+        help_text="Exibe informações e executa operações do Docker.",
+        description=(
+            "Lista containers e oferece comandos para parar, limpar "
+            "ou remover recursos do Docker."
+        ),
         examples=(
             "  marlon docker\n"
+            "  marlon docker stop\n"
             "  marlon docker clean\n"
             "  marlon docker nuke\n"
             "  marlon docker nuke --yes"
         ),
     )
 
-    docker_subparsers = parser.add_subparsers(dest="docker_command", title="ações", metavar="AÇÃO")
+    docker_subparsers = parser.add_subparsers(
+        dest="docker_command",
+        title="ações",
+        metavar="AÇÃO",
+    )
+
+    stop_parser = command_parser(
+        docker_subparsers,
+        "stop",
+        help_text="Para todos os containers Docker em execução.",
+        description=(
+            "Para todos os containers Docker em execução e remove "
+            "redes personalizadas que não estão mais sendo utilizadas."
+        ),
+        examples="  marlon docker stop",
+    )
+    stop_parser.set_defaults(handler=stop)
 
     clean_parser = command_parser(
         docker_subparsers,
@@ -39,14 +60,19 @@ def register(subparsers) -> None:
         docker_subparsers,
         "nuke",
         help_text="Remove todos os dados locais do Docker.",
-        description="Remove containers, imagens, volumes e redes. Esta ação é destrutiva.",
+        description=(
+            "Remove containers, imagens, volumes e redes. "
+            "Esta ação é destrutiva."
+        ),
         examples="  marlon docker nuke\n  marlon docker nuke --yes",
     )
+
     nuke_parser.add_argument(
         "--yes",
         action="store_true",
         help="Executa sem solicitar confirmação.",
     )
+
     nuke_parser.set_defaults(handler=nuke)
 
     parser.set_defaults(handler=run)
@@ -81,6 +107,10 @@ def execute_step(
 
     if code == 0:
         console.print(f"[green]✔[/green] {title}")
+
+        if stdout:
+            console.print(f"[dim]{stdout}[/dim]")
+
         return True
 
     if ignore_empty_error and not stdout:
@@ -129,12 +159,68 @@ def run(_args) -> None:
 
     console.print(table)
 
-    code, usage, _ = run_command(["docker", "system", "df"], timeout=30)
+    show_disk_usage()
 
-    if code == 0:
-        console.print("\n[bold]Uso de disco:[/bold]")
-        console.print(usage)
 
+def stop(_args) -> None:
+    """
+    Equivalente global ao `docker compose down`.
+
+    Para e remove todos os containers Docker e remove redes
+    personalizadas não utilizadas.
+
+    Imagens e volumes são preservados.
+    """
+    if not ensure_docker():
+        return
+
+    console.print(
+        "\n[bold yellow]Docker Stop[/bold yellow]\n"
+        "Todos os containers serão parados e removidos.\n"
+        "Redes personalizadas não utilizadas serão removidas.\n"
+        "Imagens e volumes serão preservados.\n"
+    )
+
+    success = True
+
+    container_ids = get_ids(
+        ["docker", "ps", "--all", "--quiet"]
+    )
+
+    if container_ids:
+        if not execute_step(
+            f"Parando e removendo {len(container_ids)} container(s)",
+            ["docker", "rm", "--force", *container_ids],
+        ):
+            success = False
+    else:
+        console.print(
+            "[green]✔[/green] Nenhum container encontrado"
+        )
+
+    if not execute_step(
+        "Removendo redes Docker não utilizadas",
+        ["docker", "network", "prune", "--force"],
+    ):
+        success = False
+
+    console.print()
+
+    if success:
+        console.print(
+            "[bold green]"
+            "Ambiente Docker desmontado com sucesso."
+            "[/bold green]\n"
+            "[dim]Imagens e volumes foram preservados.[/dim]"
+        )
+    else:
+        console.print(
+            "[bold yellow]"
+            "A operação terminou, mas algumas etapas falharam."
+            "[/bold yellow]"
+        )
+
+    show_disk_usage()
 
 def clean(_args) -> None:
     """
@@ -184,10 +270,14 @@ def clean(_args) -> None:
     console.print()
 
     if success:
-        console.print("[bold green]Docker limpo com sucesso.[/bold green]")
+        console.print(
+            "[bold green]Docker limpo com sucesso.[/bold green]"
+        )
     else:
         console.print(
-            "[bold yellow]A limpeza terminou, mas algumas etapas falharam.[/bold yellow]"
+            "[bold yellow]"
+            "A limpeza terminou, mas algumas etapas falharam."
+            "[/bold yellow]"
         )
 
     show_disk_usage()
@@ -222,7 +312,9 @@ def nuke(args) -> None:
             return
 
         second_confirmation = Confirm.ask(
-            "[bold red]Tem certeza? Os volumes não poderão ser recuperados.[/bold red]",
+            "[bold red]"
+            "Tem certeza? Os volumes não poderão ser recuperados."
+            "[/bold red]",
             default=False,
         )
 
@@ -232,7 +324,9 @@ def nuke(args) -> None:
 
     success = True
 
-    container_ids = get_ids(["docker", "ps", "--all", "--quiet"])
+    container_ids = get_ids(
+        ["docker", "ps", "--all", "--quiet"]
+    )
 
     if container_ids:
         if not execute_step(
@@ -241,9 +335,13 @@ def nuke(args) -> None:
         ):
             success = False
     else:
-        console.print("[green]✔[/green] Nenhum container encontrado")
+        console.print(
+            "[green]✔[/green] Nenhum container encontrado"
+        )
 
-    image_ids = get_ids(["docker", "image", "ls", "--all", "--quiet"])
+    image_ids = get_ids(
+        ["docker", "image", "ls", "--all", "--quiet"]
+    )
 
     if image_ids:
         image_ids = list(dict.fromkeys(image_ids))
@@ -254,18 +352,30 @@ def nuke(args) -> None:
         ):
             success = False
     else:
-        console.print("[green]✔[/green] Nenhuma imagem encontrada")
+        console.print(
+            "[green]✔[/green] Nenhuma imagem encontrada"
+        )
 
-    volume_names = get_ids(["docker", "volume", "ls", "--quiet"])
+    volume_names = get_ids(
+        ["docker", "volume", "ls", "--quiet"]
+    )
 
     if volume_names:
         if not execute_step(
             "Removendo todos os volumes",
-            ["docker", "volume", "rm", "--force", *volume_names],
+            [
+                "docker",
+                "volume",
+                "rm",
+                "--force",
+                *volume_names,
+            ],
         ):
             success = False
     else:
-        console.print("[green]✔[/green] Nenhum volume encontrado")
+        console.print(
+            "[green]✔[/green] Nenhum volume encontrado"
+        )
 
     remaining_steps = [
         (
@@ -278,7 +388,14 @@ def nuke(args) -> None:
         ),
         (
             "Executando limpeza final",
-            ["docker", "system", "prune", "--all", "--force", "--volumes"],
+            [
+                "docker",
+                "system",
+                "prune",
+                "--all",
+                "--force",
+                "--volumes",
+            ],
         ),
     ]
 
@@ -295,7 +412,9 @@ def nuke(args) -> None:
         )
     else:
         console.print(
-            "[bold yellow]O reset terminou, mas algumas etapas falharam.[/bold yellow]"
+            "[bold yellow]"
+            "O reset terminou, mas algumas etapas falharam."
+            "[/bold yellow]"
         )
 
     show_disk_usage()
@@ -307,12 +426,21 @@ def get_ids(command: list[str]) -> list[str]:
     if code != 0 or not stdout:
         return []
 
-    return [line.strip() for line in stdout.splitlines() if line.strip()]
+    return [
+        line.strip()
+        for line in stdout.splitlines()
+        if line.strip()
+    ]
 
 
 def show_disk_usage() -> None:
-    code, stdout, _ = run_command(["docker", "system", "df"], timeout=30)
+    code, stdout, _ = run_command(
+        ["docker", "system", "df"],
+        timeout=30,
+    )
 
     if code == 0:
-        console.print("\n[bold]Estado atual do Docker:[/bold]")
+        console.print(
+            "\n[bold]Estado atual do Docker:[/bold]"
+        )
         console.print(stdout)
